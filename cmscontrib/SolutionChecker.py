@@ -2,6 +2,7 @@
 
 # Contest Management System - http://cms-dev.github.io/
 # Copyright © 2026 Luca Versari <veluca93@gmail.com>
+# Copyright © 2026 Tobias Lenz <t_lenz94@web.de>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as
@@ -19,23 +20,7 @@
 """Script to automate testing of solutions via CMS API.
 
 The script expects a JSON file containing a list of solution checks.
-Each check should be an object with the following fields:
-- path: path to the solution file.
-- min_score: minimum expected score.
-- max_score: maximum expected score.
-- checks: optional list of expected subtask outcomes, where each
-  element can be:
-  - null (no assertion on this subtask)
-  - "Accepted" (full score on this subtask)
-  - "Zero" (0 score on this subtask)
-  - "PartialScore" (score > 0 and < max_score on this subtask)
-  - "WrongAnswer" (at least one testcase produced a wrong answer)
-  - "TimeLimitExceeded" (at least one testcase exceeded CPU time limit)
-  - "WallTimeLimitExceeded" (at least one testcase exceeded wall time limit)
-  - "MemoryLimitExceeded" (at least one testcase exceeded memory limit)
-  - "RuntimeError" (at least one testcase failed due to runtime error)
-
-Such a file can be generated with `task-maker-rust export-solution-checks`.
+Such a file can be generated with `cmsGerMakeTask`.
 """
 
 import argparse
@@ -47,6 +32,7 @@ import sys
 import time
 from typing import Any
 from enum import Enum
+from dataclasses import dataclass, field
 
 import requests
 
@@ -84,6 +70,128 @@ class RedAlertFormatter(logging.Formatter):
         return formatter.format(record)
 
 
+class Relevance(Enum):
+    essential = "Essential"
+    probably_useful = "Probably useful"
+    to_inspect = "To inspect"
+    probably_useless = "Probably useless"
+    useless = "Useless"
+    strong_sample = "Strong sample testcase"
+
+RELEVANCE_DESCRIPTIONS = {
+    Relevance.essential: (
+        "E",
+        "Removing this testcase would change the score of at least one unit test.",
+    ),
+    Relevance.probably_useful: (
+        "P+",
+        "This testcase is useful, but not essential from what I can tell (that's great!)",
+    ),
+    Relevance.to_inspect: (
+        "I",
+        "This testcase gives a very similar score as some other testcases for every "
+        + "unit test; you might want to have a closer look whether you need it.",
+    ),
+    Relevance.probably_useless: (
+        "P?",
+        "This testcases is probably useless as there are other testcases which are at least as "
+        + "strong across all unit tests (i.e. which always produce scores which are lower or at least "
+        + "close to the score of this testcase)",
+    ),
+    Relevance.useless: (
+        "U",
+        "This testcase is useless, i.e. removing it does not even come close to "
+        + "affecting scoring (for example because every unit test succeeds on them)",
+    ),
+    Relevance.strong_sample: (
+        "!",
+        "This sample testcase is relevant for scoring—that's... kind of disturbing to be honest.",
+    ),
+}
+
+
+@dataclass
+class TestcaseRelevance:
+    relevance: Relevance
+    sample: bool
+    essential_for: list[str] = field(default_factory=list)
+    strictly_dominated_by: list[str] = field(default_factory=list)
+    similar_to: list[str] = field(default_factory=list)
+
+    @property
+    def badge_letter(self) -> str:
+        return RELEVANCE_DESCRIPTIONS[self.relevance][0]
+
+    @property
+    def description(self) -> str:
+        return RELEVANCE_DESCRIPTIONS[self.relevance][1]
+
+    @property
+    def strong_sample(self) -> bool:
+        return self.relevance == Relevance.strong_sample
+
+
+class Relevance(Enum):
+    essential = "Essential"
+    probably_useful = "Probably useful"
+    to_inspect = "To inspect"
+    probably_useless = "Probably useless"
+    useless = "Useless"
+    strong_sample = "Strong sample testcase"
+
+RELEVANCE_DESCRIPTIONS = {
+    Relevance.essential: (
+        "E",
+        "Removing this testcase would change the score of at least one unit test.",
+    ),
+    Relevance.probably_useful: (
+        "P+",
+        "This testcase is useful, but not essential from what I can tell (that's great!)",
+    ),
+    Relevance.to_inspect: (
+        "I",
+        "This testcase gives a very similar score as some other testcases for every "
+        + "unit test; you might want to have a closer look whether you need it.",
+    ),
+    Relevance.probably_useless: (
+        "P?",
+        "This testcases is probably useless as there are other testcases which are at least as "
+        + "strong across all unit tests (i.e. which always produce scores which are lower or at least "
+        + "close to the score of this testcase)",
+    ),
+    Relevance.useless: (
+        "U",
+        "This testcase is useless, i.e. removing it does not even come close to "
+        + "affecting scoring (for example because every unit test succeeds on them)",
+    ),
+    Relevance.strong_sample: (
+        "!",
+        "This sample testcase is relevant for scoring—that's... kind of disturbing to be honest.",
+    ),
+}
+
+
+@dataclass
+class TestcaseRelevance:
+    relevance: Relevance
+    sample: bool
+    essential_for: list[str] = field(default_factory=list)
+    strictly_dominated_by: list[str] = field(default_factory=list)
+    similar_to: list[str] = field(default_factory=list)
+
+    @property
+    def badge_letter(self) -> str:
+        return RELEVANCE_DESCRIPTIONS[self.relevance][0]
+
+    @property
+    def description(self) -> str:
+        return RELEVANCE_DESCRIPTIONS[self.relevance][1]
+
+    @property
+    def strong_sample(self) -> bool:
+        return self.relevance == Relevance.strong_sample
+
+
 class LimitVerdict(Enum):
     OK = 1
     EXCEEDED = -1
@@ -98,6 +206,10 @@ class ScoreVerdict(Enum):
 
 class UnitTest:
     """Functions for basic unit tests"""
+    def __init__(self, task: str):
+        self.task = task
+        self.results = []
+        self.stats = None
 
     @staticmethod
     def _check_limit(value: float, weak_limit: float, strong_limit: float):
@@ -313,27 +425,16 @@ class UnitTest:
 
     @staticmethod
     def is_sample_subtask(subtask):
-        return subtask["score"] == 0
+        return subtask["max_score"] == 0
 
-    @staticmethod
-    def check_unit_test(sr, total_score, submission_info):
+    def check_unit_test(self, sol_name, sr, submission_info):
         """Check whether a unit test submission behaved as expected.
-
-        Format of the returned details:
-            subtasks:
-                name: name of the subtask
-                verdict: (42, "", "")
-                max_runtime: 0.412
-                max_memory: 33659290                      in bytes
-                testcases:
-                    line: (,)                             case_line()
-                    grader: (42, "No expl. exp.")         grader response
-
         """
         prec = submission_info["score_precision"]
         expectations = submission_info["expected"]
 
         sample_score = 0
+        total_score = 0
 
         useful: set[str] = set()
         essential: set[str] = set()
@@ -406,7 +507,7 @@ class UnitTest:
                                     == ScoreVerdict.OK)
             okay &= sample_score_okay
 
-        return {
+        R = {
             "subtasks": sr,
             "verdict": (1, UnitTest.OKAY) if okay else (0, UnitTest.FAILED),
             "score_okay": score_okay,
@@ -419,6 +520,19 @@ class UnitTest:
             "essential": list(essential),
             "useful": list(useful),
         }
+
+        self.results.append(
+            {
+                "name": sol_name,
+                "criteria": submission_info,
+                "score": total_score,
+                "details": sr,
+                "result": R,
+                "useful": useful,
+                "essential": essential,
+                "dominated": dominated
+            }
+        )
 
     @staticmethod
     def case_line(
@@ -517,7 +631,10 @@ class UnitTest:
         case_score = scores[idx]
         st_score = min(scores)
 
-        return case_score > st_score + UnitTest.THRESHOLD_LAX
+        return (
+            case_score > 1.0 - UnitTest.THRESHOLD_VERY_STRICT or 
+            case_score > st_score + UnitTest.THRESHOLD_LAX
+        )
 
     @staticmethod
     def dominated_by(scores: list[float], idx: int):
@@ -545,7 +662,7 @@ class UnitTest:
                     1337 : gray}[status](desc)
 
     @staticmethod
-    def present_verdict_ascii(sol_name, verdict, criteria):
+    def _present_verdict_ascii(sol_name, verdict, criteria):
         v = UnitTest.color_code
 
         def w(details, stat_desc, length, z=False):
@@ -588,7 +705,7 @@ class UnitTest:
 
                         print(indent(side_by_side(
                             [c["idx"], ftime, fmem, fans, fresp],
-                            [0, 10, 17, 32, 42])))
+                            [0, 8, 18, 32, 42])))
 
                     print()
                     print(indent("     max. runtime in this group: " +
@@ -598,7 +715,7 @@ class UnitTest:
                                         (float(st["max_memory"]) / 2**20))))
             print()
 
-        score_precision = criteria["additional_info"]["score_precision"]
+        score_precision = criteria["score_precision"]
         score = verdict["score"]
         rounded_score = round(score, score_precision)
         if score != rounded_score:
@@ -608,6 +725,245 @@ class UnitTest:
         expected_score = verdict["expected_score"]
         print_msg(f"score: {score}; expected: {expected_score}\n")
 
+    def present_verdict_ascii(self):
+        r = self.results[-1]
+        UnitTest._present_verdict_ascii(r["name"], r["result"], r["criteria"])
+
+    def print_summary_ascii(self):
+        failed_tests = [R["name"] for R in self.results 
+                                  if R["result"]["verdict"][0] == 0]
+
+        box(f" Unit Test Statistics for Task \"{self.task}\" ",
+            (
+                red(f"{len(failed_tests)} unit test" +
+                    f"{'s' if len(failed_tests) > 1 else ''} failed:") +
+                "\n" + "\n".join(red(f) for f in failed_tests)
+                if len(failed_tests) else
+                green("All unit tests passed.")
+            ))
+
+    def tests_failed(self):
+        return any(R["result"]["verdict"][0] == 0 for R in self.results)
+
+    def _evaluate_testcase_relevance(self):
+        if len(self.results) == 0:
+            return
+
+        subtasks = self.results[0]["result"]["subtasks"]
+        targets = [[c["idx"] for c in st["testcases"]] 
+                   for st in self.results[0]["details"]]
+        cases = sorted({c for st in targets for c in st})
+        essential_for: dict[str, list[str]] = {}
+        useful: set[str] = set()
+        dominated = {d: {c for c in cases if c != d} for d in cases}
+
+        for u in self.results:
+            useful |= set(u["useful"])
+
+            for e in u["essential"]:
+                if e not in essential_for:
+                    essential_for[e] = []
+                essential_for[e].append(u["name"])
+
+            for tc in dominated:
+                if tc in u["dominated"]:
+                    dominated[tc] &= set(u["dominated"][tc])
+
+        sample_cases: set[str] = set()
+        for st_idx, parameter in enumerate(subtasks):
+            if UnitTest.is_sample_subtask(parameter):
+                sample_cases |= set(targets[st_idx])
+
+        potentially_useful_cases = sorted(c for c in useful if c not in essential_for)
+        probably_useless: set[str] = set()
+        probably_useful: set[str] = set()
+        to_inspect: set[str] = set()
+        strictly_dominated: dict[str, list[str]] = {}
+        similar_to: dict[str, list[str]] = {}
+
+        for tc in potentially_useful_cases:
+            strict_dominators = [d for d in dominated[tc] if tc not in dominated[d]]
+            if strict_dominators:
+                probably_useless.add(tc)
+                strictly_dominated[tc] = sorted(strict_dominators[:])
+            elif len(dominated[tc]) == 0:
+                probably_useful.add(tc)
+            else:
+                to_inspect.add(tc)
+                component = {d for d in dominated[tc] if tc in dominated[d]}
+                similar_to[tc] = sorted(component)
+
+        self.stats: dict[str, TestcaseRelevance] = {}
+        for tc in cases:
+            if tc in sample_cases and (tc in essential_for or tc in probably_useful):
+                relevance = Relevance.strong_sample
+            elif tc in essential_for:
+                relevance = Relevance.essential
+            elif tc in probably_useful:
+                relevance = Relevance.probably_useful
+            elif tc in to_inspect:
+                relevance = Relevance.to_inspect
+            elif tc in probably_useless:
+                relevance = Relevance.probably_useless
+            else:
+                relevance = Relevance.useless
+            self.stats[tc] = TestcaseRelevance(
+                relevance,
+                sample=tc in sample_cases,
+                essential_for=essential_for.get(tc, []),
+                strictly_dominated_by=strictly_dominated.get(tc, []),
+                similar_to=similar_to.get(tc, []),
+            )
+
+    def print_testcase_importance_ascii(self):
+        if self.stats is None:
+            self._evaluate_testcase_relevance()
+        assert self.stats is not None, \
+            "No unit tests specified, can't determine testcase importance"
+        
+        def get_cases(r):
+            return {tc: s for tc, s in self.stats.items() if s.relevance == r}
+
+        def has_cases(r):
+            return len(get_cases(r)) > 0
+
+        def color(c):
+            stats = self.stats[c]
+            if stats.sample:
+                if stats.strong_sample:
+                    return yellow(c)
+                else:
+                    return gray(c)
+            elif stats.relevance == Relevance.essential:
+                return purple(c)
+            elif stats.relevance == Relevance.probably_useful:
+                return lightgreen(c)
+            elif stats.relevance == Relevance.to_inspect:
+                return blue(c)
+            elif stats.relevance == Relevance.probably_useless:
+                return orange(c)
+            else:
+                return red(c)
+
+        def nice(c):
+            return str(c)
+
+        def nice_list(L):
+            return ", ".join(nice(c) for c in sorted(L))
+
+        targets = [[c["idx"] for c in st["testcases"]] 
+                   for st in self.results[0]["details"]]
+        cases = sorted({c for st in targets for c in st})
+
+        with header("Testcase utility", 2):
+            with header("Overview", 3):
+                print_msg(" ".join(color(c) for c in cases),
+                          use_ellipsis=False)
+                print()
+
+            if has_cases(Relevance.essential):
+                with header(purple("Essential"), 3):
+                    print_msg("The following testcases are essential, i.e. "
+                              "removing any of them would immediately affect "
+                              "scoring substantially (while this means they "
+                              "are strong cases, you should maybe worry about "
+                              "the quality of your other testcases):",
+                              use_ellipsis=False)
+                    print()
+                    for c, stats in get_cases(Relevance.essential).items():
+                        print_msg(
+                            purple(
+                                bold(nice(c)) + " is essential for "
+                                "the following submission(s): "
+                                + ", ".join(stats.essential_for)
+                            ),
+                            use_ellipsis=True,
+                        )
+                    print()
+
+            if has_cases(Relevance.probably_useful):
+                with header(lightgreen("Probably useful"), 3):
+                    print_msg("The following testcases are useful, but not "
+                              "essential from what I can tell (that's great!):",
+                              use_ellipsis=False)
+                    print()
+                    print_msg(
+                        lightgreen(
+                            nice_list(get_cases(Relevance.probably_useful).keys())
+                        ),
+                        use_ellipsis=False,
+                    )
+                    print()
+
+            if has_cases(Relevance.to_inspect):
+                with header(blue("To inspect"), 3):
+                    print_msg("For each fixed submission, the following "
+                              "testcases get very similar scores; you might "
+                              "want to have a closer look whether you need all "
+                              "of them:", use_ellipsis=False)
+                    print()
+
+                    # We assume for simplicity that the graph of mutual
+                    # domination is transitive; this might not be entirely true
+                    # (due to the thresholds we set), but we're not going to
+                    # solve the clique problem here (and we're in the case that
+                    # the task author should have a closer look anyhow...)
+                    X = set()
+                    for c, stats in get_cases(Relevance.to_inspect).items():
+                        component = frozenset(stats.similar_to) | {c}
+                        if component not in X:
+                            X.add(component)
+                            print_msg(blue("[" + nice_list(component) + "]"),
+                                      use_ellipsis=True)
+
+                    print()
+
+            if has_cases(Relevance.probably_useless):
+                with header(orange("Probably useless"), 3):
+                    print_msg("The following testcases are probably useless as "
+                              "there are other testcases which are at least as "
+                              "strong across all submissions (i.e. which always "
+                              "produce scores which are lower or at least "
+                              "close to the score of this testcase)",
+                              use_ellipsis=False)
+                    print()
+                    for c, stats in get_cases(Relevance.probably_useless).items():
+                        print_msg(
+                            orange(
+                                bold(nice(c))
+                                + " is dominated by each of the following: "
+                                + nice_list(stats.strictly_dominated_by)
+                            ),
+                            use_ellipsis=True,
+                        )
+                    print()
+
+            if has_cases(Relevance.useless):
+                with header(red("Useless"), 3):
+                    print_msg("The following testcases are useless, i.e. "
+                              "removing them does not even come close to "
+                              "affecting scoring (for example because every "
+                              "submission succeeds on them):",
+                              use_ellipsis=False)
+                    print()
+                    print_msg(
+                        red(nice_list(get_cases(Relevance.useless).keys())),
+                        use_ellipsis=False,
+                    )
+                    print()
+
+            if has_cases(Relevance.strong_sample):
+                with header(yellow("Warning: strong public testcases"), 3):
+                    print_msg("At least one public testcase is relevant for "
+                              "scoring (listed below, see the above output for "
+                              "further details)—that's... kind of disturbing "
+                              "to be honest.", use_ellipsis=False)
+                    print()
+                    print_msg(
+                        yellow(nice_list(get_cases(Relevance.strong_sample).keys())),
+                        use_ellipsis=False,
+                    )
+                    print()
 
 class GerSolutionChecker:
     def __init__(
@@ -756,67 +1112,31 @@ def main():
             submissions[sol_path[0]] = (sub_id, criteria)
             logger.info("Submitted %s: %s", sol_path[0].split("/")[-1], sub_id)
 
-        results = []
-        failed_tests = []
         logger.info("Waiting for evaluations...")
+
+        u = UnitTest(args.task)
+
         for sol_path, (sub_id, criteria) in submissions.items():
             sol_name = sol_path.split("/")[-1]
             status = checker.poll_status(args.task, sol_name, sub_id)
-            failed = False
-            compilation_failed = False
-            errors = []
-            score = 0.0
-            details = None
-            R = None
+            
+            if status is None:
+                logger.error(f"Evaluation of unit test {sol_name} failed.")
+                return 1
+            if status.get("status") == 2:
+                logger.error(f"Compilation of unit test {sol_name} failed.")
+                return 1
 
-            if status:
-                if status.get("status") == 2:
-                    failed = True
-                    compilation_failed = True
-                    errors.append("Compilation failed.")
-                else:
-                    details = checker.get_submission_details(args.task, sub_id)
-                    info = criteria["additional_info"]
-                    R = UnitTest.check_unit_test(details, score, info)
-                    if not R["verdict"][0]:
-                        failed = True
-
-            else:
-                failed = True
-                errors.append("Evaluation failed.")
-
-            if failed:
-                failed_tests.append(sol_name)
-                for err in errors:
-                    logger.error("%20s: %s", sol_name, err)
-
-            results.append(
-                {
-                    "name": sol_name,
-                    "criteria": criteria,
-                    "score": score,
-                    "compilation_failed": compilation_failed,
-                    "details": details,
-                    "failed": failed,
-                    "result": R,
-                }
-            )
-
-            UnitTest.present_verdict_ascii(sol_name, R, criteria)
+            details = checker.get_submission_details(args.task, sub_id)
+            u.check_unit_test(sol_name, details, criteria["additional_info"])          
+            u.present_verdict_ascii()
             print()
 
-        box(f" Unit Test Statistics for Task \"{args.task}\" ",
-            (
-                red(f"{len(failed_tests)} unit test" +
-                    f"{'s' if len(failed_tests) > 1 else ''} failed:") +
-                "\n" + "\n".join(red(f) for f in failed_tests)
-                if len(failed_tests) else
-                green("All unit tests passed.")
-            ),
-            double=True)
+        u.print_summary_ascii()
         print()
+        u.print_testcase_importance_ascii()
 
-        return 1 if len(failed_tests) else 0
+        return 1 if u.tests_failed() else 0
 
     except (ValueError, RuntimeError) as e:
         logger.error("%s", e)
