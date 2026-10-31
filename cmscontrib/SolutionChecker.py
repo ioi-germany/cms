@@ -45,71 +45,6 @@ from cmscontrib.gerpythonformat.Messenger import print_msg, print_block, \
 logger = logging.getLogger(__name__)
 
 
-class RedAlertFormatter(logging.Formatter):
-    RED = "\x1b[31;1m"
-    YELLOW = "\x1b[33;1m"
-    RSET = "\x1b[0m"
-
-    BASE_FORMAT = "%(levelname)8s %(message)s"
-
-    RED_FORMAT = RED + "%(levelname)8s" + RSET + " %(message)s"
-
-    YELLOW_FORMAT = YELLOW + "%(levelname)8s" + RSET + " %(message)s"
-
-    FORMATS = {
-        logging.DEBUG: BASE_FORMAT,
-        logging.INFO: BASE_FORMAT,
-        logging.WARNING: YELLOW_FORMAT,
-        logging.ERROR: RED_FORMAT,
-        logging.CRITICAL: RED_FORMAT,
-    }
-
-    def format(self, record):
-        log_fmt = self.FORMATS.get(record.levelno, self.BASE_FORMAT)
-        formatter = logging.Formatter(log_fmt)
-        return formatter.format(record)
-
-
-class Relevance(Enum):
-    essential = "Essential"
-    probably_useful = "Probably useful"
-    to_inspect = "To inspect"
-    probably_useless = "Probably useless"
-    useless = "Useless"
-    strong_sample = "Strong sample testcase"
-
-RELEVANCE_DESCRIPTIONS = {
-    Relevance.essential: (
-        "E",
-        "Removing this testcase would change the score of at least one unit test.",
-    ),
-    Relevance.probably_useful: (
-        "P+",
-        "This testcase is useful, but not essential from what I can tell (that's great!)",
-    ),
-    Relevance.to_inspect: (
-        "I",
-        "This testcase gives a very similar score as some other testcases for every "
-        + "unit test; you might want to have a closer look whether you need it.",
-    ),
-    Relevance.probably_useless: (
-        "P?",
-        "This testcases is probably useless as there are other testcases which are at least as "
-        + "strong across all unit tests (i.e. which always produce scores which are lower or at least "
-        + "close to the score of this testcase)",
-    ),
-    Relevance.useless: (
-        "U",
-        "This testcase is useless, i.e. removing it does not even come close to "
-        + "affecting scoring (for example because every unit test succeeds on them)",
-    ),
-    Relevance.strong_sample: (
-        "!",
-        "This sample testcase is relevant for scoring—that's... kind of disturbing to be honest.",
-    ),
-}
-
-
 @dataclass
 class TestcaseRelevance:
     relevance: Relevance
@@ -169,27 +104,6 @@ RELEVANCE_DESCRIPTIONS = {
         "This sample testcase is relevant for scoring—that's... kind of disturbing to be honest.",
     ),
 }
-
-
-@dataclass
-class TestcaseRelevance:
-    relevance: Relevance
-    sample: bool
-    essential_for: list[str] = field(default_factory=list)
-    strictly_dominated_by: list[str] = field(default_factory=list)
-    similar_to: list[str] = field(default_factory=list)
-
-    @property
-    def badge_letter(self) -> str:
-        return RELEVANCE_DESCRIPTIONS[self.relevance][0]
-
-    @property
-    def description(self) -> str:
-        return RELEVANCE_DESCRIPTIONS[self.relevance][1]
-
-    @property
-    def strong_sample(self) -> bool:
-        return self.relevance == Relevance.strong_sample
 
 
 class LimitVerdict(Enum):
@@ -367,7 +281,7 @@ class UnitTest:
         """Determine the verdict and a reason for a single group of a unit test.
 
         expected: the expectations declared for this group
-        testcase_results: the results obtained for each of the group's testcases.
+        testcase_results: results obtained for each of the group's testcases.
         scores: the score for each testcase.
 
         """
@@ -507,8 +421,9 @@ class UnitTest:
                                     == ScoreVerdict.OK)
             okay &= sample_score_okay
 
-        R = {
-            "subtasks": sr,
+        self.results.append({
+            "name": sol_name,
+            "details": sr,
             "verdict": (1, UnitTest.OKAY) if okay else (0, UnitTest.FAILED),
             "score_okay": score_okay,
             "sample_score_okay": sample_score_okay,
@@ -516,23 +431,11 @@ class UnitTest:
             "sample_score": sample_score,
             "expected_score": submission_info["expected_score_info"],
             "expected_sample_score": submission_info["expected_sample_score_info"],
-            "dominated": {d: list(u) for d, u in dominated.items()},
-            "essential": list(essential),
-            "useful": list(useful),
-        }
-
-        self.results.append(
-            {
-                "name": sol_name,
-                "criteria": submission_info,
-                "score": total_score,
-                "details": sr,
-                "result": R,
-                "useful": useful,
-                "essential": essential,
-                "dominated": dominated
-            }
-        )
+            "score_precision": submission_info["score_precision"],
+            "useful": useful,
+            "essential": essential,
+            "dominated": dominated
+        })
 
     @staticmethod
     def case_line(
@@ -662,8 +565,9 @@ class UnitTest:
                     1337 : gray}[status](desc)
 
     @staticmethod
-    def _present_verdict_ascii(sol_name, verdict, criteria):
+    def _present_verdict_ascii(r):
         v = UnitTest.color_code
+        sol_name = r["name"]
 
         def w(details, stat_desc, length, z=False):
             status, desc = stat_desc
@@ -673,15 +577,15 @@ class UnitTest:
             status, desc, _ = status
             return UnitTest.solid_header(name, v(status, desc), depth=3)
 
-        overall_verdict = verdict["verdict"][1]
-        if verdict["verdict"][0]:
+        overall_verdict = r["verdict"][1]
+        if r["verdict"][0]:
             overall_verdict = green(overall_verdict)
         else:
             overall_verdict = red(overall_verdict)
 
         with UnitTest.solid_header(f"Unit Test results for {sol_name}",
                                      overall_verdict, depth=2):
-            for st in verdict["subtasks"]:
+            for st in r["details"]:
                 with myheader(st["name"], st["verdict"]):
                     print_msg(st["verdict"][2], use_ellipsis=False)
                     print()
@@ -715,23 +619,22 @@ class UnitTest:
                                         (float(st["max_memory"]) / 2**20))))
             print()
 
-        score_precision = criteria["score_precision"]
-        score = verdict["score"]
+        score_precision = r["score_precision"]
+        score = r["score"]
         rounded_score = round(score, score_precision)
         if score != rounded_score:
             score = "{} ({})".format(rounded_score, score)
 
-        score = green(score) if verdict["score_okay"] else red(score)
-        expected_score = verdict["expected_score"]
+        score = green(score) if r["score_okay"] else red(score)
+        expected_score = r["expected_score"]
         print_msg(f"score: {score}; expected: {expected_score}\n")
 
     def present_verdict_ascii(self):
-        r = self.results[-1]
-        UnitTest._present_verdict_ascii(r["name"], r["result"], r["criteria"])
+        UnitTest._present_verdict_ascii(self.results[-1])
 
     def print_summary_ascii(self):
         failed_tests = [R["name"] for R in self.results 
-                                  if R["result"]["verdict"][0] == 0]
+                                  if R["verdict"][0] == 0]
 
         box(f" Unit Test Statistics for Task \"{self.task}\" ",
             (
@@ -743,22 +646,22 @@ class UnitTest:
             ))
 
     def tests_failed(self):
-        return any(R["result"]["verdict"][0] == 0 for R in self.results)
+        return any(R["verdict"][0] == 0 for R in self.results)
 
     def _evaluate_testcase_relevance(self):
         if len(self.results) == 0:
             return
 
-        subtasks = self.results[0]["result"]["subtasks"]
+        subtasks = self.results[0]["details"]
         targets = [[c["idx"] for c in st["testcases"]] 
-                   for st in self.results[0]["details"]]
+                   for st in subtasks]
         cases = sorted({c for st in targets for c in st})
         essential_for: dict[str, list[str]] = {}
         useful: set[str] = set()
         dominated = {d: {c for c in cases if c != d} for d in cases}
 
         for u in self.results:
-            useful |= set(u["useful"])
+            useful |= u["useful"]
 
             for e in u["essential"]:
                 if e not in essential_for:
@@ -767,7 +670,7 @@ class UnitTest:
 
             for tc in dominated:
                 if tc in u["dominated"]:
-                    dominated[tc] &= set(u["dominated"][tc])
+                    dominated[tc] &= u["dominated"][tc]
 
         sample_cases: set[str] = set()
         for st_idx, parameter in enumerate(subtasks):
@@ -818,8 +721,10 @@ class UnitTest:
     def print_testcase_importance_ascii(self):
         if self.stats is None:
             self._evaluate_testcase_relevance()
-        assert self.stats is not None, \
-            "No unit tests specified, can't determine testcase importance"
+
+        if self.stats is None:
+            logger.warning("No unit tests specified, can't determine testcase importance")
+            return
         
         def get_cases(r):
             return {tc: s for tc, s in self.stats.items() if s.relevance == r}
@@ -1085,9 +990,6 @@ def main():
     args = parser.parse_args()
 
     logger.setLevel(logging.WARNING if args.quiet else logging.INFO)
-    ch = logging.StreamHandler()
-    ch.setFormatter(RedAlertFormatter())
-    logger.addHandler(ch)
 
     if not os.path.exists(args.checks_json):
         logger.error("%s not found.", args.checks_json)
