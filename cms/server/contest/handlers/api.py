@@ -281,7 +281,6 @@ class ApiSubmissionFullDetailsHandler(ApiContestHandler):
 
         details = None
         if sr is not None and sr.scored():
-            print(sr)
             details = score_type.get_json_details_full(sr.score_details)
 
         self.json({"details": details})

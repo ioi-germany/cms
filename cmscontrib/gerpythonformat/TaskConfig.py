@@ -22,10 +22,6 @@
 from cms.db.submission import AdditionalInfo, LimitInfo
 from cms.db.user import Participation
 from cms.grading.scoretypes.abc import ScoreTypeGroup
-from cms.grading.scoretypes.testcase_utility import (
-    Relevance,
-    evaluate_testcase_relevance,
-)
 from cmscontrib.gerpythonformat.Executable import Executable
 from cmscontrib.gerpythonformat.Messenger import print_msg, print_block, \
     header, red, green, gray, yellow, blue, lightgreen, orange, purple, bold, \
@@ -51,6 +47,7 @@ from cms.grading.languagemanager import get_language
 from cms.grading.Job import CompilationJob, EvaluationJob, Job
 from cms.rules.Rule import JobRule, ZipRule
 from cms.service.esoperations import ESOperation
+from cmscontrib.SolutionChecker import UnitTest
 from dataclasses import asdict
 from datetime import datetime
 import copy
@@ -2322,9 +2319,7 @@ class TaskConfig(CommonConfig, Scope):
 
         sdbs = []
 
-        failed = []
-        unit_tests = []
-        unit_test_results = []
+        u = UnitTest(self.name)
 
         # Test submissions
         for s in self.testsubmissions:  # submissions are saved because they
@@ -2343,15 +2338,7 @@ class TaskConfig(CommonConfig, Scope):
                 sdb.id = 1
                 with header("Running solution {}".format(code),
                             depth=3):
-                    okay, details = self._do_test_submission(sdb, ddb)
-                    if not okay:
-                        failed.append(code)
-
-                    sr = SubmissionResult()
-                    sr.unit_test_score_details = details
-                    sr.submission = sdb
-                    unit_test_results.append(sr)
-                    unit_tests.append(code)
+                    self._do_test_submission(sdb, ddb, u, code)
 
         if len(self.testsubmissions) == 0:
             print()
@@ -2360,169 +2347,13 @@ class TaskConfig(CommonConfig, Scope):
                 double=True)
             print()
 
-        elif len(unit_tests) != 0:
-            print()
-            box(" Unit Test Statistics for Task \"{}\" ".format(self._title),
-                (green("All unit tests passed.")
-                if len(failed) == 0
-                else red("{} unit test{} failed:\n".format(len(failed), "s" if len(failed) > 1 else "") +
-                         "\n".join(red(f) for f in failed))
-                 ) +
-                ("\n\n" + yellow("There are some additional (non-local) "
-                                 "unit tests!") if len(unit_tests) != len(self.testsubmissions)
-                 else ""), double=True)
-            print()
+        elif len(u.results) != 0:
+            u.print_summary_ascii()
 
             if tcimp:
-                self._testcase_importance(unit_test_results, ddb.score_type_object)
+                u.print_testcase_importance_ascii()
 
         return sdbs
-
-    def _testcase_importance(
-        self, unit_test_results: list[SubmissionResult], score_type: ScoreTypeGroup
-    ):
-        relevance = evaluate_testcase_relevance(unit_test_results, score_type)
-
-        def get_cases(r):
-            return {tc: s for tc, s in relevance.items() if s.relevance == r}
-
-        def has_cases(r):
-            return len(get_cases(r)) > 0
-
-        def color(c):
-            id = c.codename
-            stats = relevance[id]
-            if stats.sample:
-                if stats.strong_sample:
-                    return yellow(str(id))
-                else:
-                    return gray(str(id))
-            elif stats.relevance == Relevance.essential:
-                return purple(str(id))
-            elif stats.relevance == Relevance.probably_useful:
-                return lightgreen(str(id))
-            elif stats.relevance == Relevance.to_inspect:
-                return blue(str(id))
-            elif stats.relevance == Relevance.probably_useless:
-                return orange(str(id))
-            else:
-                return red(str(id))
-
-        def nice(c):
-            return str(self.cases_by_codename[c])
-
-        def nice_list(L):
-            return ", ".join(nice(c) for c in sorted(L))
-
-        with header("Testcase utility", 2):
-            with header("Overview", 3):
-                print_msg(" ".join(color(c) for c in self.cases),
-                          use_ellipsis=False)
-                print()
-
-            if has_cases(Relevance.essential):
-                with header(purple("Essential"), 3):
-                    print_msg("The following testcases are essential, i.e. "
-                              "removing any of them would immediately affect "
-                              "scoring substantially (while this means they "
-                              "are strong cases, you should maybe worry about "
-                              "the quality of your other testcases):",
-                              use_ellipsis=False)
-                    print()
-                    for c, stats in get_cases(Relevance.essential).items():
-                        print_msg(
-                            purple(
-                                bold(nice(c)) + " is essential for "
-                                "the following submission(s): "
-                                + ", ".join(stats.essential_for)
-                            ),
-                            use_ellipsis=True,
-                        )
-                    print()
-
-            if has_cases(Relevance.probably_useful):
-                with header(lightgreen("Probably useful"), 3):
-                    print_msg("The following testcases are useful, but not "
-                              "essential from what I can tell (that's great!):",
-                              use_ellipsis=False)
-                    print()
-                    print_msg(
-                        lightgreen(
-                            nice_list(get_cases(Relevance.probably_useful).keys())
-                        ),
-                        use_ellipsis=False,
-                    )
-                    print()
-
-            if has_cases(Relevance.to_inspect):
-                with header(blue("To inspect"), 3):
-                    print_msg("For each fixed submission, the following "
-                              "testcases get very similar scores; you might "
-                              "want to have a closer look whether you need all "
-                              "of them:", use_ellipsis=False)
-                    print()
-
-                    # We assume for simplicity that the graph of mutual
-                    # domination is transitive; this might not be entirely true
-                    # (due to the thresholds we set), but we're not going to
-                    # solve the clique problem here (and we're in the case that
-                    # the task author should have a closer look anyhow...)
-                    X = set()
-                    for c, stats in get_cases(Relevance.to_inspect).items():
-                        component = frozenset(stats.similar_to) | {c}
-                        if component not in X:
-                            X.add(component)
-                            print_msg(blue("[" + nice_list(component) + "]"),
-                                      use_ellipsis=True)
-
-                    print()
-
-            if has_cases(Relevance.probably_useless):
-                with header(orange("Probably useless"), 3):
-                    print_msg("The following testcases are probably useless as "
-                              "there are other testcases which are at least as "
-                              "strong across all submissions (i.e. which always "
-                              "produce scores which are lower or at least "
-                              "close to the score of this testcase)",
-                              use_ellipsis=False)
-                    print()
-                    for c, stats in get_cases(Relevance.probably_useless).items():
-                        print_msg(
-                            orange(
-                                bold(nice(c))
-                                + " is dominated by each of the following: "
-                                + nice_list(stats.strictly_dominated_by)
-                            ),
-                            use_ellipsis=True,
-                        )
-                    print()
-
-            if has_cases(Relevance.useless):
-                with header(red("Useless"), 3):
-                    print_msg("The following testcases are useless, i.e. "
-                              "removing them does not even come close to "
-                              "affecting scoring (for example because every "
-                              "submission succeeds on them):",
-                              use_ellipsis=False)
-                    print()
-                    print_msg(
-                        red(nice_list(get_cases(Relevance.useless).keys())),
-                        use_ellipsis=False,
-                    )
-                    print()
-
-            if has_cases(Relevance.strong_sample):
-                with header(yellow("Warning: strong public testcases"), 3):
-                    print_msg("At least one public testcase is relevant for "
-                              "scoring (listed below, see the above output for "
-                              "further details)—that's... kind of disturbing "
-                              "to be honest.", use_ellipsis=False)
-                    print()
-                    print_msg(
-                        yellow(nice_list(get_cases(Relevance.strong_sample).keys())),
-                        use_ellipsis=False,
-                    )
-                    print()
 
     def _makesubmission(
         self,
@@ -2648,7 +2479,8 @@ class TaskConfig(CommonConfig, Scope):
             score_precision=self._score_precision,
         )
 
-    def _do_test_submission(self, sdb: Submission, ddb: Dataset):
+    def _do_test_submission(self, sdb: Submission, ddb: Dataset, u: UnitTest,
+        name: str):
         """
         Test the given submission.
 
@@ -2706,78 +2538,15 @@ class TaskConfig(CommonConfig, Scope):
 
         # Judge unit test
         score_type = ddb.score_type_object
-        details = score_type.compute_unit_test_score(submission_result,
-                                                     sdb.additional_info)
-
-        def w(details, stat_desc, length, z=False):
-            status, desc = stat_desc
-            return pad_left(v(status, details.strip() + " " + desc, z), length)
-
-        def v(status, desc, z=False):
-            return {  -1 : red,
-                       0 : (lambda x: x) if z else yellow,
-                       1 : green,
-                    1337 : gray}[status](desc)
-
-        def myheader(name, status):
-            status, desc, _ = status
-            base_space = remaining_line_length() - 15
-            space = base_space - len(name) - len(desc)
-
-            return header(name + " " + (space - 2) * "═" + " " +
-                          v(status, desc), depth=3)
-
-        # Present verdict
-        for st in details["subtasks"]:
-            with myheader(st["name"], st["verdict"]):
-                print_msg(st["verdict"][2], use_ellipsis=False)
-                print()
-                print(indent(side_by_side(
-                    [bold("Codename"), bold("Time"), bold("Memory"), bold("Answer"), bold("Grader response")],
-                    [0, 12, 22, 34, 44])))
-
-                for c in st["testcases"]:
-                    l = [(b, (a)) for a, b in c["line"]]
-                    ftime = "%.3fs" % c["time"]
-                    if c["memory"] is None:
-                        fmem = "??? MB"
-                    else:
-                        fmem = "%.1fMB" % (float(c["memory"]) / 2**20)
-                    ftime = w(ftime, l[0], 8, z=True)
-                    fmem = w(fmem, l[1], 10, z=True)
-                    fans = v(*l[2], z=True)
-                    fresp = add_line_breaks(c["grader"],
-                                            remaining_line_length() - 44)
-                    print(indent(side_by_side([c["idx"], ftime, fmem, fans, fresp],
-                                              [2, 10, 19, 34, 44])))
-
-                print()
-                print(indent("     max. runtime in this group: " +
-                                bold("{:.3f}s".format(st["max_runtime"]))))
-                print(indent("max. memory usage in this group: " +
-                                bold("%.1fMB" %
-                                    (float(st["max_memory"]) / 2**20))))
-
-            print()
-
-        if compile_ok:
-            score_precision = sdb.task.score_precision
-
-            score = details["score"]
-            rounded_score = round(score, score_precision)
-            if score != rounded_score:
-                score = "{} ({})".format(rounded_score, score)
-
-            score = green(score) if details["score_okay"] else red(score)
-            expected_score = details["expected_score"]
-            print_msg(f"score: {score}; expected: {expected_score}\n")
-
-        verd = details["verdict"]
-        box(" Overall verdict ", green(verd[1]) if verd[0] == 1
-            else red(verd[1]))
+        details = score_type.compute_score(submission_result)[3]
+        submission_info = asdict(sdb.additional_info)
+        submission_info["expected"] = {
+            str(k): v for k,v in submission_info["expected"].items()
+        }
+        
+        u.check_unit_test(name, details, submission_info)
+        u.print_verdict_ascii()
         print()
-
-        return verd[0] == 1, details
 
     def _run_job(self, job: Job):
         """

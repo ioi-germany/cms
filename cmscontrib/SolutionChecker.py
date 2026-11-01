@@ -565,7 +565,7 @@ class UnitTest:
                     1337 : gray}[status](desc)
 
     @staticmethod
-    def _present_verdict_ascii(r):
+    def _print_verdict_ascii(r):
         v = UnitTest.color_code
         sol_name = r["name"]
 
@@ -629,8 +629,8 @@ class UnitTest:
         expected_score = r["expected_score"]
         print_msg(f"score: {score}; expected: {expected_score}\n")
 
-    def present_verdict_ascii(self):
-        UnitTest._present_verdict_ascii(self.results[-1])
+    def print_verdict_ascii(self):
+        UnitTest._print_verdict_ascii(self.results[-1])
 
     def print_summary_ascii(self):
         failed_tests = [R["name"] for R in self.results 
@@ -1031,7 +1031,7 @@ def main():
 
             details = checker.get_submission_details(args.task, sub_id)
             u.check_unit_test(sol_name, details, criteria["additional_info"])          
-            u.present_verdict_ascii()
+            u.print_verdict_ascii()
             print()
 
         u.print_summary_ascii()
