@@ -29,7 +29,7 @@ from cmscontrib.gerpythonformat.ContestConfig import ContestConfig
 from cmscontrib.gerpythonformat.LocationStack import chdir
 from cmscontrib.gerpythonformat.GerSolutionChecker import GerSolutionChecker, run_tests_for_task
 from cmscontrib.gerpythonformat.Messenger import header
-from cms import utf8_decoder, ServiceCoord, config
+from cms import config, utf8_decoder
 from cms.db import Contest, Dataset, Participation, SessionGen, Submission, Task, Team, User
 from cms.db.filecacher import FileCacher
 from cmscontrib.gerpythonformat import copyrecursivelyifnecessary
@@ -41,7 +41,7 @@ from psutil import virtual_memory
 logger = logging.getLogger(__name__)
 
 
-class GerImport(Service):
+class GerImport:
     def __init__(self, odir, no_test, safe_latex, clean, preserve_participations, force):
         self.odir = odir
         self.no_test = no_test
@@ -261,13 +261,14 @@ class GerImport(Service):
                         checker = GerSolutionChecker(url, username, token)
                         checker.try_login()
                         break
-                    except requests.exceptions.HTTPError:
+                    except requests.exceptions.HTTPError, \
+                           requests.exceptions.ConnectionError:
                         okay = False
 
                 if not okay:
                     logger.error("Could not connect to API to run test "
-                                 "submissions!\n"
-                                 "Make sure cmsResourceService is running and "
+                                 "submissions!")
+                    logger.error("Make sure cmsResourceService is running and "
                                  "the present contest is active")
                     return
 

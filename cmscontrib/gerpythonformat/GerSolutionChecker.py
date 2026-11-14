@@ -933,6 +933,8 @@ class GerSolutionChecker:
             submit_url,
             files=files,
             headers=self.auth_header,
+            params={'override_max_number': '1',
+                    'override_min_interval': '1'}
         )
         response.raise_for_status()
         return response.json().get("id")
