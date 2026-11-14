@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 # Programming contest management system
-# Copyright © 2013-2021 Tobias Lenz <t_lenz94@web.de>
+# Copyright © 2013-2026 Tobias Lenz <t_lenz94@web.de>
 # Copyright © 2013-2016 Fabian Gundlach <320pointsguy@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
@@ -23,10 +23,13 @@ import os
 import resource
 import shutil
 import typing
+import requests
 
 from cmscontrib.gerpythonformat.ContestConfig import ContestConfig
 from cmscontrib.gerpythonformat.LocationStack import chdir
-from cms import utf8_decoder, ServiceCoord
+from cmscontrib.gerpythonformat.GerSolutionChecker import GerSolutionChecker, run_tests_for_task
+from cmscontrib.gerpythonformat.Messenger import header
+from cms import utf8_decoder, ServiceCoord, config
 from cms.db import Contest, Dataset, Participation, SessionGen, Submission, Task, Team, User
 from cms.db.filecacher import FileCacher
 from cmscontrib.gerpythonformat import copyrecursivelyifnecessary
@@ -46,14 +49,10 @@ class GerImport(Service):
         self.clean = clean
         self.preserve_participations = preserve_participations
         self.force = force
-
-        Service.__init__(self)
-
+        
     def make(self):
         self.file_cacher = FileCacher()
-        self.make_helper()
 
-    def make_helper(self):
         # Unset stack size limit
         INFTY = int(.75 * virtual_memory().total)
         resource.setrlimit(resource.RLIMIT_STACK, (INFTY, INFTY))
@@ -174,11 +173,7 @@ class GerImport(Service):
                             contestconfig.users[username].group.name)
                         u.team = user_team1(username)
 
-                # The test user participation.
-                # test_pdb = pdbs[contestconfig._mytestuser.username]
-                # test_pdb1 = pdb1s[contestconfig._mytestuser.username]
-
-                # This is an ugly hack to prevent problems when reordering or
+                # This is a hack to prevent problems when reordering or
                 # adding tasks. Since we delete after adding and updating,
                 # there might otherwise at one point be two tasks with the same
                 # number.
@@ -206,51 +201,12 @@ class GerImport(Service):
                                       preserve_old=False,
                                       update_value_fn=update_task,
                                       creator_fn=task_creator)
-                # tdbs = {t.name : t for t in tdbs}
-                #
-                # if not self.no_test:
-                #     ans = input("Replace (perhaps not yet existent) test "
-                #         "submissions? (This will cause workers to crash if "
-                #         "there are still test submissions pending!) [y/N] ") \
-                #             .strip().lower()
-                #     if ans not in ["y", "yes"]:
-                #         self.no_test = True
-                #
-                # sdb1ss = {}
-                # if not self.no_test:
-                #     logger.warning("Replacing test submissions")
-                #     for t in contestconfig.tasks:
-                #         tdb = tdbs[t]
-                #         tdb1 = tdb1s[t]
-                #         # Mark old test submissions for deletion.
-                #         sdb1s = (
-                #             session.query(Submission)
-                #             .filter(Submission.participation == test_pdb1)
-                #             .filter(Submission.task == tdb1)
-                #             .filter(Submission.additional_info.isnot(None))
-                #             .all()
-                #         )
-                #         for sdb1 in sdb1s:
-                #             assert sdb1.is_unit_test()
-                #             _to_delete.append(sdb1)
-                #
-                #         # Create test submissions in the database.
-                #         sdbs = contestconfig.tasks[t]._make_test_submissions(
-                #             test_pdb, tdb, False)
-                #         sdb1s = []
-                #         for sdb in sdbs:
-                #             sdb1 = _copy(sdb)
-                #             sdb1.task = tdb1
-                #             sdb1.participation = test_pdb1
-                #             session.add(sdb1)
-                #             sdb1s.append(sdb1)
-                #         sdb1ss[t] = sdb1s
 
                 for v in _to_delete:
                     if isinstance(v, Task):
                         logger.warning("Removing task {}"
                                        .format(v.name))
-                        if any(not s.is_unit_test() for s in v.submissions):
+                        if len(v.submissions):
                             logger.warning(
                                 "There are submissions for task {}."
                                 .format(v.name))
@@ -280,29 +236,58 @@ class GerImport(Service):
 
                 # Delete marked objects
                 for v in _to_delete:
-                    # Participation objects don't have to be explicitly
-                    # deleted, they are a part of cdb / cdb1.
-                    # TODO We might want to move the handling of
-                    # participations to ContestConfig + importing as
-                    # for groups.
                     if not isinstance(v, Participation):
                         session.delete(v)
 
                 session.commit()
 
-                # if not self.no_test:
-                #     evaluation_service = self.connect_to(
-                #         ServiceCoord("EvaluationService", 0))
-                #     for t in contestconfig.tasks:
-                #         sdb1s = sdb1ss[t]
-                #         # Notify EvaluationService of the new test submissions.
-                #         for sdb1 in sdb1s:
-                #             evaluation_service.new_submission(
-                #                 submission_id=sdb1.id)
-                #     evaluation_service.disconnect()
-
                 logger.info("Import finished (new contest id: %s).",
                             cdb.id if cdb1 is None else cdb1.id)
+
+        if not self.no_test:
+            username = contestconfig._mytestuser.username
+            server = "http://localhost:" + \
+                str(config.contest_web_server.listen_port[0])
+            urls_to_try = [server, server + "/" + cdb.name]
+            token = config.contest_web_server.contest_admin_token
+
+            try:
+                okay = True
+
+                for url in urls_to_try:    
+                    okay = True
+
+                    try:
+                        checker = GerSolutionChecker(url, username, token)
+                        checker.try_login()
+                        break
+                    except requests.exceptions.HTTPError:
+                        okay = False
+
+                if not okay:
+                    logger.error("Could not connect to API to run test "
+                                 "submissions!\n"
+                                 "Make sure cmsResourceService is running and "
+                                 "the present contest is active")
+                    return
+
+                print()
+
+                for n, t in contestconfig.tasks.items():
+                    with header(f"Running unit tests for task '{n}'", depth=1):
+                        checks = t._testsubmissionexpectations()
+                        if run_tests_for_task(n, checker, checks):
+                            okay = False
+
+                if not okay:
+                    logger.warning("Some unit tests failed!")
+
+            except (ValueError, RuntimeError) as e:
+                logger.error("%s", e)
+            except requests.exceptions.HTTPError as e:
+                err_msg = GerSolutionChecker._extract_error_message(e)
+                status_code = e.response.status_code if e.response is not None else "unknown"
+                logger.error("API error (%s): %s", status_code, err_msg)
 
         contestconfig.finish()
 
@@ -316,7 +301,7 @@ def main():
                         help="source directory",
                         type=utf8_decoder)
     parser.add_argument("-nt", "--no-test", action="store_true",
-                        help="don't submit test submissions.")
+                        help="don't run test submissions.")
     parser.add_argument("-sl", "--safe-latex", action="store_true",
                         help="Safely compile latex documents in a sandbox")
     parser.add_argument("-c", "--clean", action="store_true",
@@ -338,7 +323,6 @@ def main():
               args.clean,
               args.preserve_participations,
               args.force).make()
-
 
 if __name__ == "__main__":
     main()

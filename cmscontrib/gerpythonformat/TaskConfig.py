@@ -2157,14 +2157,19 @@ class TaskConfig(CommonConfig, Scope):
         ZipRule(self.rules, zipname, contents).ensure()
         self.attachment(zipname, "%s_input.zip" % self.name)
 
+    def _testsubmissionexpectations(self):
+        return \
+        [
+            {
+                'filenames': s.filenames,
+                'additional_info': asdict(self._test_submission_additional_info(s))
+            }
+            for s in self.testsubmissions
+        ]
+
     def _maketestsubmissionexpectations(self):
-        res = []
-        for s in self.testsubmissions:
-            sjs = {'filenames': s.filenames,
-                   'additional_info': asdict(self._test_submission_additional_info(s))}
-            res.append(sjs)
         with open("test-submission-expectations.json", "w") as fout:
-            json.dump(res, fout)
+            json.dump(self._testsubmissionexpectations(), fout)
 
     def _collect_garbage(self):
         """

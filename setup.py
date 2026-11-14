@@ -170,6 +170,7 @@ setup(
             "cmsRemoveTask=cmscontrib.RemoveTask:main",
             "cmsRemoveUser=cmscontrib.RemoveUser:main",
             "cmsSolutionChecker=cmscontrib.SolutionChecker:main",
+            "cmsGerSolutionChecker=cmscontrib.gerpythonformat.GerSolutionChecker:main",
             "cmsSpoolExporter=cmscontrib.SpoolExporter:main",
             "cmsPrometheusExporter=cmscontrib.PrometheusExporter:main",
             "cmsGerMake=cmscontrib.gerpythonformat.GerMake:main",
