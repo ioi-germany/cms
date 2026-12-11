@@ -54,6 +54,10 @@ PACKAGE_DATA = {
         "*/LC_MESSAGES/*.*",
     ],
     "cmscontrib": [
+        "gerpythonformat/lib/include/*.*",
+        "gerpythonformat/lib/ready/*.*",
+        "gerpythonformat/templates/*.*",
+        "gerpythonformat/templates/*/*.*",
         "loaders/polygon/testlib.h",
     ],
     "cmsranking": [
@@ -134,6 +138,10 @@ setup(
             "cmsDumpImporter=cmscontrib.DumpImporter:main",
             "cmsDumpUpdater=cmscontrib.DumpUpdater:main",
             "cmsExportSubmissions=cmscontrib.ExportSubmissions:main",
+            "cmsGerImport=cmscontrib.gerpythonformat.GerImport:main",
+            "cmsGerMake=cmscontrib.gerpythonformat.GerMake:main",
+            "cmsGerMakeTask=cmscontrib.gerpythonformat.GerMakeTask:main",
+            "cmsGerSolutionChecker=cmscontrib.gerpythonformat.GerSolutionChecker:main",
             "cmsImportContest=cmscontrib.ImportContest:main",
             "cmsImportDataset=cmscontrib.ImportDataset:main",
             "cmsImportTask=cmscontrib.ImportTask:main",

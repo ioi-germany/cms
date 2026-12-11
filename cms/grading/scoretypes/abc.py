@@ -145,6 +145,9 @@ class ScoreType(metaclass=ABCMeta):
         """
         return score_details
 
+    def get_json_details_full(self, score_details: object) -> object:
+        return score_details
+
     def get_html_details(
         self,
         score_details: object,
@@ -580,6 +583,7 @@ class ScoreTypeGroup(ScoreTypeAlone):
                     {
                         "idx": tc_idx,
                         "outcome": tc_outcome,
+                        "score": tc_score,
                         "text": evaluations[tc_idx].text,
                         "time": evaluations[tc_idx].execution_time,
                         "time_limit": evaluations[tc_idx].dataset.time_limit,

@@ -5,8 +5,10 @@
 # Copyright © 2010-2018 Stefano Maggiolo <s.maggiolo@gmail.com>
 # Copyright © 2010-2012 Matteo Boscariol <boscarim@hotmail.com>
 # Copyright © 2013 Luca Wehrstedt <luca.wehrstedt@gmail.com>
-# Copyright © 2014 Fabian Gundlach <320pointsguy@gmail.com>
+# Copyright © 2014-2026 Fabian Gundlach <320pointsguy@gmail.com>
 # Copyright © 2016 Myungwoo Chun <mc.tamaki@gmail.com>
+# Copyright © 2016-2026 Tobias Lenz <t_lenz94@web.de>
+# Copyright © 2022 Manuel Gundlach <manuel.gundlach@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as
@@ -159,6 +161,11 @@ class TelegramBotConfig:
     chat_id: str
 
 
+@dataclass()
+class GerMakeConfig:
+    always_recompute_hash: bool = True
+
+
 field_helper = lambda T: dataclasses.field(default_factory=T)
 
 @dataclass(kw_only=True)
@@ -178,6 +185,7 @@ class Config:
     proxy_service: ProxyServiceConfig = field_helper(ProxyServiceConfig)
     prometheus: PrometheusConfig = field_helper(PrometheusConfig)
     telegram_bot: TelegramBotConfig | None = None
+    germake: GerMakeConfig = field_helper(GerMakeConfig)
     # This is the one that will be provided in the config file.
     services_: dict[str, list[tuple[str, int]]]
     # And this is the one we want to use inside CMS.

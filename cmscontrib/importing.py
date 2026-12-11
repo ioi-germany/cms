@@ -25,19 +25,30 @@ from collections.abc import Callable
 import functools
 import typing
 
-from cms.db import Contest, Dataset, Task, Group
+from cms.db import Contest, Dataset, Task, Group, User, Team, Participation
 from cms.db.base import Base
 from cms.db.session import Session
 
 
 __all__ = [
     "contest_from_db", "task_from_db",
-    "update_contest", "update_task", "update_group"
+    "update_contest", "update_task", 
+     "update_user", "update_team", "update_group", "update_participation",
+    "_update_list_with_key", "_copy", "_to_delete"
 ]
 
 
 class ImportDataError(Exception):
     pass
+
+
+_update_prefix = []
+_to_delete = []
+
+
+def _attrstr(a):
+    return ".".join(_update_prefix + [a])
+
 
 
 def contest_from_db(contest_id: int | None, session: Session) -> Contest | None:
@@ -78,6 +89,35 @@ def task_from_db(task_name: str | None, session: Session) -> Task | None:
         raise ImportDataError(
             "The specified task (name %s) does not exist." % task_name)
     return task
+
+
+def _copy(new_object):
+    """ Create a recursive copy of a database object.
+
+    Subobjects contained in a dict or list relation are copied recursively.
+    """
+    # Copy scalar properties.
+    di = {prp.key: getattr(new_object, prp.key)
+            for prp in new_object._col_props}
+    old_object = type(new_object)(**di)
+
+    for prp in old_object._rel_props:
+        old_value = getattr(old_object, prp.key)
+        new_value = getattr(new_object, prp.key)
+
+        # Copy relational dict properties.
+        if isinstance(old_value, dict):
+            assert len(old_value) == 0
+            for key, value in new_value.items():
+                old_value[key] = _copy(value)
+
+        # Copy relational list properties.
+        elif isinstance(old_value, list):
+            assert len(old_value) == 0
+            for value in new_value:
+                old_value.append(_copy(value))
+
+    return old_object
 
 
 def _update_columns(old_object: Base, new_object: Base, spec=None):
@@ -188,10 +228,14 @@ def _update_list(old_list: list[Base], new_list: list[Base], update_value_fn=Non
     new_len = len(new_list)
 
     # Update common elements.
-    for old_value, new_value in zip(old_list, new_list):
+    for i, old_value, new_value in enumerate(zip(old_list, new_list)):
+        _update_prefix.append("{}[{}]".format(type(old_value).__name__, i))
         update_value_fn(old_value, new_value)
+        _update_prefix.pop()
 
-    # Delete additional elements of old_list.
+    # Delete additional elements of old_list
+    for i in range(new_len, old_len):
+        _to_delete.append(old_list[i])
     del old_list[new_len:]
 
     # Move additional elements from new_list to old_list.
@@ -201,6 +245,7 @@ def _update_list(old_list: list[Base], new_list: list[Base], update_value_fn=Non
         # session.
         temp = new_list[old_len]
         del new_list[old_len]
+        temp = _copy(temp)
         old_list.append(temp)
 
 
@@ -225,12 +270,16 @@ def _update_dict(old_dict: dict, new_dict: dict, update_value_fn=None):
                 # to the session.
                 temp = new_dict[key]
                 del new_dict[key]
+                temp = _copy(temp)
                 old_dict[key] = temp
             else:
                 # Update the old value with the new value.
+                _update_prefix.append("{}({})".format(type(old_dict[key]).__name__, key))
                 update_value_fn(old_dict[key], new_dict[key])
+                _update_prefix.pop()
         else:
             # Delete the old value if no new value for that key.
+            _to_delete.append(old_dict[key])
             del old_dict[key]
 
 
@@ -240,6 +289,7 @@ def _update_list_with_key(
     key: Callable[[Base], typing.Any],
     preserve_old=False,
     update_value_fn=None,
+    creator_fn=None,
 ):
     """Update a SQLAlchemy list-relationship, using key for identity
 
@@ -248,6 +298,8 @@ def _update_list_with_key(
 
     If preserve_old is true, elements in old_list with a key not present in
     new_list will be preserved.
+
+    Calls creator_fn(key, value) for each newly created object.
 
     """
     if update_value_fn is None:
@@ -261,14 +313,23 @@ def _update_list_with_key(
             if k not in old_dict:
                 # Add new value to the old dictionary.
                 temp = new_dict[k]
-                new_list.remove(temp)
+                temp = _copy(temp)
                 old_list.append(temp)
+                old_dict[k] = temp
+                if creator_fn is not None:
+                    creator_fn(k, temp)
             else:
                 # Update the value in old_dict with the new value.
+                _update_prefix.append("{}({})".format(type(old_dict[k]).__name__, k))
                 update_value_fn(old_dict[k], new_dict[k])
+                _update_prefix.pop()
         elif not preserve_old:
-            # Remove the old value not anymore present.
+            # Remove the old value not anymore present
             old_list.remove(old_dict[k])
+            _to_delete.append(old_dict[k])
+            del old_dict[k]
+
+    return old_dict
 
 
 def update_dataset(old_dataset: Dataset, new_dataset: Dataset, parent=None):
@@ -326,6 +387,36 @@ def update_contest(old_contest: Contest, new_contest: Contest, parent=None):
     }, parent=parent)
 
 
+def update_user(old_user, new_user):
+    """Update old_user with information from new_user"""
+    _update_object(old_user, new_user, {
+        User.participations: False,
+    })
+
+
+def update_team(old_team, new_team):
+    """Update old_team with information from new_team"""
+    _update_object(old_team, new_team, {
+        Team.participations: False,
+    })
+
+
+def update_participation(old_participation, new_participation):
+    """Update old_participation with information from new_participation"""
+    _update_object(old_participation, new_participation, {
+        Participation.contest: False,
+        Participation.user: False,
+        Participation.group: False,
+        Participation.team: False,
+        Participation.messages: False,
+        Participation.questions: False,
+        Participation.submissions: False,
+        Participation.user_tests: False,
+        Participation.starting_time: False,
+        Participation.extra_time: False,
+    })
+
+
 def update_group(old_group: Group, new_group: Group, parent=None):
     """
     Update old_group with information from new_group
@@ -334,3 +425,4 @@ def update_group(old_group: Group, new_group: Group, parent=None):
         Group.contest: False,
         Group.participations: False,
     }, parent=parent)
+
